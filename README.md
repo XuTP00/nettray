@@ -1,0 +1,2 @@
+# nettray
+Cheking inernet connecting
