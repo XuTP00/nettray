@@ -64,6 +64,7 @@ NetTray/
 Конфигурация
 Файл config.json — единственный источник правды. Правь его в любом текстовом редакторе, сохраняй — сервис перечитает сам.
 Пример секции проверок:
+```
 {
   "config_version": 3,
   "checks": [
@@ -99,7 +100,7 @@ NetTray/
   "log_enabled": true,
   "log_all_checks": true
 }
-
+```
 <img width="903" height="284" alt="image" src="https://github.com/user-attachments/assets/be15acdf-474a-45a7-a319-be06328be73d" />
 
 Автозапуск
