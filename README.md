@@ -39,3 +39,72 @@
 **Запуск:**
 ```bat
 run.bat
+```
+
+Скрипт сам поставит pystray и Pillow при первом запуске, затем откроет приложение без консоли.
+Вариант 2: Самотест без трея
+Проверить все проверки однократно, без запуска GUI:
+```
+python nettray.py --selftest
+```
+
+Вариант 3: Сборка в .exe
+```
+build_exe.bat
+```
+
+На выходе папка NetTray\ с NetTray.exe и _internal\ — можно таскать на флешке, запускать на любой машине без Python.
+Структура проекта
+NetTray/
+├── run.bat          # запуск без консоли
+├── nettray.py       # движок (один файл, всё внутри)
+├── config.json      # конфигурация (создаётся при первом запуске)
+└── nettray.log      # лог (создаётся автоматически)
+
+Конфигурация
+Файл config.json — единственный источник правды. Правь его в любом текстовом редакторе, сохраняй — сервис перечитает сам.
+Пример секции проверок:
+{
+  "config_version": 3,
+  "checks": [
+    {
+      "name": "Интернет (8.8.8.8)",
+      "type": "ping",
+      "target": "8.8.8.8",
+      "interval_sec": 5,
+      "timeout_sec": 2,
+      "critical": true,
+      "enabled": true
+    },
+    {
+      "name": "DNS (сервер 8.8.8.8)",
+      "type": "dns",
+      "target": "example.com",
+      "server": "8.8.8.8",   // прямой опрос указанного DNS
+      "interval_sec": 15,
+      "timeout_sec": 3,
+      "critical": false,
+      "enabled": true
+    }
+    // ---- Закомментируй ненужное, раскомментируй нужное ----
+    // ,{"name": "HTTP (captive-портал)", "type": "http", "target": "http://www.msftconnecttest.com/connecttest.txt", "expect_status": 200, "expect_body": "Microsoft Connect Test", "interval_sec": 60, "timeout_sec": 5, "critical": false, "enabled": true}
+  ],
+  "fail_threshold": 2,
+  "success_threshold": 1,
+  "retry_sec": 5,
+  "latency_warn_ms": 0,
+  "sound_enabled": true,
+  "notify_enabled": true,
+  "alert_on_recovery": true,
+  "log_enabled": true,
+  "log_all_checks": true
+}
+
+<img width="903" height="284" alt="image" src="https://github.com/user-attachments/assets/be15acdf-474a-45a7-a319-be06328be73d" />
+
+Автозапуск
+При первом запуске спросит, добавить ли в автозапуск Windows.
+Потом можно включить/выключить в меню значка → «Автозапуск вместе с Windows».
+
+Лицензия
+MIT — делай что хочешь, только не ломай.
