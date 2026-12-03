@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-NetTray 3.0 — портативный индикатор интернета в системном трее Windows.
+NetTray 3.1 — портативный индикатор интернета в системном трее Windows.
 Три файла рядом: run.bat, nettray.py, config.json. Лог — nettray.log рядом.
 """
 import argparse
@@ -24,14 +24,13 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 APP_NAME = "NetTray"
-APP_VERSION = "3.0"
+APP_VERSION = "3.1"
 CONFIG_VERSION = 3
 IS_WINDOWS = os.name == "nt"
 MUTEX_NAME = "NetTray_SingleInstance_Mutex_v2"
 
 log = logging.getLogger("nettray")
 
-# Все файлы — рядом со скриптом (портативность).
 SCRIPT_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = SCRIPT_DIR / "config.json"
 LOG_PATH = SCRIPT_DIR / "nettray.log"
@@ -48,7 +47,6 @@ def log_event(actor, message, level=logging.INFO):
     log.log(level, str(message), extra={"actor": actor})
 
 
-# Скалярные настройки. Список проверок живёт в config.json.
 DEFAULT_SETTINGS = {
     "config_version": CONFIG_VERSION,
     "fail_threshold": 2,
@@ -437,6 +435,7 @@ class CheckState:
         self.effective = None
         self.last = None
         self.last_ts = 0.0
+        self.born = time.time()  # когда проверка появилась — для лимита серого статуса
         self.stall_logged = False
 
     def apply(self, res, fail_threshold, success_threshold):
@@ -458,18 +457,23 @@ def compute_status(states, cfg):
     enabled = [s for s in states if s.cfg.get("enabled", True)]
     if not enabled:
         return "gray", "Нет включённых проверок"
-    if any(s.effective is None for s in enabled):
+
+    now = time.time()
+    known = [s for s in enabled if s.effective is not None]
+    if not known:
         return "gray", STATUS_TEXT["gray"]
 
-    critical = [s for s in enabled if s.cfg.get("critical")]
-    if not critical:
-        critical = enabled
+    # Проверки без результата держат серый статус не дольше 15 секунд:
+    # зависшая проверка не должна замораживать значок навсегда.
+    pending = [s for s in enabled if s.effective is None and (now - s.born) < 15]
+
+    critical = [s for s in known if s.cfg.get("critical")] or known
     if any(s.effective is False for s in critical):
         return "red", STATUS_TEXT["red"]
 
-    problems = any(s.effective is False for s in enabled if s not in critical)
+    problems = any(s.effective is False for s in known if s not in critical)
     global_warn = float(cfg.get("latency_warn_ms", 0) or 0)
-    for s in enabled:
+    for s in known:
         if s.cfg.get("type") == "ping" and s.last and s.last.ok and s.last.latency_ms is not None:
             threshold = float(s.cfg.get("latency_warn_ms", global_warn) or 0)
             if threshold > 0 and s.last.latency_ms > threshold:
@@ -478,6 +482,8 @@ def compute_status(states, cfg):
 
     if problems:
         return "yellow", STATUS_TEXT["yellow"]
+    if pending:
+        return "gray", STATUS_TEXT["gray"]
     return "green", STATUS_TEXT["green"]
 
 
@@ -495,6 +501,7 @@ class Monitor:
         self._ui_thread = threading.Thread(target=self._ui_loop, name="ui", daemon=True)
         self._cfg_mtime = self._config_mtime()
         self._next_heartbeat = time.monotonic() + float(cfg.get("heartbeat_sec", 300))
+        self._next_ui = 0.0  # принудительное обновление значка — страховка от потерь
         self.icon = None
         self.menu_factory = None
         self.icons = {}
@@ -529,19 +536,26 @@ class Monitor:
     def _tick(self):
         self._maybe_reload_config()
         now = time.monotonic()
+        tooltip = None
+        ui_due = False
 
         with self._lock:
             if now >= self._next_heartbeat:
                 log_event(APP_NAME, f"Сервис работает, статус: {self.color}")
                 self._next_heartbeat = now + float(self.cfg.get("heartbeat_sec", 300))
 
+            wall = time.time()
             for s in self.states:
-                if s.cfg.get("enabled", True) and s.last_ts and \
-                        now - s.last_ts > s.cfg["interval_sec"] * 3 + 30:
+                if not s.cfg.get("enabled", True):
+                    continue
+                base = s.last_ts if s.last_ts else s.born
+                limit = max(3 * s.cfg["interval_sec"], 15)
+                if wall - base > limit:
                     if not s.stall_logged:
-                        log_event(s.cfg.get("name", APP_NAME),
-                                  "Проверка зависла: нет результата дольше 3 интервалов",
-                                  logging.WARNING)
+                        msg = ("Проверка зависла: нет результата дольше 3 интервалов"
+                               if s.last_ts else
+                               "Проверка не даёт результата дольше 15 с — статус считается без неё")
+                        log_event(s.cfg.get("name", APP_NAME), msg, logging.WARNING)
                         s.stall_logged = True
                 else:
                     s.stall_logged = False
@@ -552,8 +566,23 @@ class Monitor:
                 s.running = True
                 s.next_due = now + s.cfg["interval_sec"] + s.cfg["timeout_sec"] + 1
 
+            if now >= self._next_ui:
+                self._next_ui = now + 30
+                ui_due = True
+                tooltip = self._tooltip_locked()
+
         for s in due:
-            self._executor.submit(self._run_check, s)
+            try:
+                self._executor.submit(self._run_check, s)
+            except Exception:
+                with self._lock:
+                    s.running = False
+                log_event(APP_NAME,
+                          f"Не удалось запустить проверку {s.cfg.get('name')}",
+                          logging.ERROR)
+
+        if ui_due:
+            self._refresh_ui(tooltip)
 
         self._wake.wait(0.5)
         self._wake.clear()
@@ -739,6 +768,7 @@ class Monitor:
                 if prev:
                     st.consec_ok, st.consec_fail = prev.consec_ok, prev.consec_fail
                     st.effective, st.last, st.last_ts = prev.effective, prev.last, prev.last_ts
+                    st.born = prev.born
                 self.states.append(st)
             self.color, self.text = compute_status(self.states, self.cfg)
             tooltip = self._tooltip_locked()
@@ -1051,7 +1081,7 @@ def setup_logging(cfg, console):
 def main():
     parser = argparse.ArgumentParser(description=f"{APP_NAME} — индикатор интернета в трее")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
-    args = parser.parse_args()
+    parser.parse_args()
 
     setup_dpi_awareness()
     setup_app_identity()
@@ -1065,7 +1095,7 @@ def main():
 
     setup_logging(cfg, console=False)
 
-    _mutex = ensure_single_instance()
+    _mutex = ensure_single_instance()  # noqa: F841 — держать до конца процесса
 
     if IS_WINDOWS:
         try:
